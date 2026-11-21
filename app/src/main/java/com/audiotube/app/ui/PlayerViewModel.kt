@@ -13,7 +13,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.audiotube.app.data.HistoryItem
 import com.audiotube.app.data.LinkParser
+import com.audiotube.app.data.PlaybackStore
 import com.audiotube.app.data.VideoInfo
 import com.audiotube.app.data.YouTubeRepository
 import com.audiotube.app.playback.PlaybackService
@@ -30,6 +32,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import kotlin.math.abs
 
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -40,11 +43,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val isPlaying: Boolean = false,
         val isBuffering: Boolean = false,
         val positionMs: Long = 0L,
-        val durationMs: Long = 0L
+        val durationMs: Long = 0L,
+        val history: List<HistoryItem> = emptyList()
     )
 
     private val appContext = application.applicationContext
     private val repository = YouTubeRepository()
+    private val store = PlaybackStore(appContext)
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -55,6 +60,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private var resolveJob: Job? = null
     private var recoverJob: Job? = null
+
+    /** Позиция восстановленного видео — на случай, если ре-ресолв ещё не завершён. */
+    private var savedPositionMs: Long? = null
+    private var lastSavedPositionMs = 0L
 
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
@@ -69,9 +78,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 try {
                     val fresh = repository.getVideo(currentVideo.id)
                     val c = awaitController()
-                    c.setMediaItem(buildMediaItem(fresh))
+                    c.setMediaItem(buildMediaItem(fresh), position.coerceAtLeast(0L))
                     c.prepare()
-                    c.seekTo(position)
                     c.play()
                     _uiState.update { it.copy(isBuffering = false, error = null, video = fresh) }
                 } catch (e: CancellationException) {
@@ -85,6 +93,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            // Пауза — подходящий момент сохранить позицию
+            if (!isPlaying) saveProgressNow()
         }
     }
 
@@ -111,6 +124,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 controllerDeferred.completeExceptionally(e)
             }
         }
+        restoreLastSession()
+    }
+
+    /** Восстановление после убийства процесса: карточка + позиция, без автозапуска. */
+    private fun restoreLastSession() {
+        _uiState.update { it.copy(history = store.loadHistory()) }
+        val saved = store.loadCurrent() ?: return
+        val (video, position) = saved
+        savedPositionMs = position
+        _uiState.update { it.copy(video = video, positionMs = position) }
+        // Ссылка на аудио могла протухнуть — переполучаем поток
+        playVideo(video.id, autoPlay = false, resumePositionMs = position, keepCard = true)
     }
 
     fun onSharedText(text: String) {
@@ -121,13 +146,57 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
+        playVideo(videoId, autoPlay = true, resumePositionMs = null)
+    }
+
+    fun playFromHistory(item: HistoryItem) {
+        playVideo(
+            item.id,
+            autoPlay = true,
+            resumePositionMs = item.lastPositionMs.takeIf { it > 0 && (item.durationSeconds == null || it < item.durationSeconds * 1000 - 3000) }
+        )
+    }
+
+    private fun playVideo(
+        videoId: String,
+        autoPlay: Boolean,
+        resumePositionMs: Long?,
+        keepCard: Boolean = false
+    ) {
         resolveJob?.cancel()
         resolveJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null, video = null) }
+            _uiState.update {
+                it.copy(
+                    isLoading = !keepCard,
+                    error = null,
+                    video = if (keepCard) it.video else null
+                )
+            }
             try {
                 val info = repository.getVideo(videoId)
                 _uiState.update { it.copy(isLoading = false, video = info) }
-                startPlayback(info)
+                val c = try {
+                    awaitController()
+                } catch (e: Exception) {
+                    _uiState.update { it.copy(error = "Не удалось запустить плеер") }
+                    return@launch
+                }
+                // Атомарная установка с позицией: пара setMediaItem+seekTo имеет окно,
+                // за которое позиция 0 успевает сохраниться и затереть восстановленную
+                val startPositionMs = resumePositionMs?.takeIf { it > 0 && !info.isLive }
+                if (startPositionMs != null) {
+                    c.setMediaItem(buildMediaItem(info), startPositionMs)
+                    _uiState.update { it.copy(positionMs = startPositionMs) }
+                    Log.d(TAG, "restore setMediaItem startPos=$startPositionMs")
+                } else {
+                    c.setMediaItem(buildMediaItem(info))
+                }
+                c.prepare()
+                if (autoPlay) c.play()
+                savedPositionMs = null
+                lastSavedPositionMs = resumePositionMs ?: 0L
+                addToHistory(info, resumePositionMs ?: 0L)
+                store.saveCurrent(info, resumePositionMs ?: 0L)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -137,7 +206,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun playPause() {
-        controller?.let { if (it.isPlaying) it.pause() else it.play() }
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) {
+            // Восстановленное видео ещё не готово (например, не было сети) — пробуем снова
+            val video = _uiState.value.video
+            if (video != null) {
+                playVideo(
+                    video.id,
+                    autoPlay = true,
+                    resumePositionMs = savedPositionMs,
+                    keepCard = true
+                )
+            }
+            return
+        }
+        if (c.isPlaying) c.pause() else c.play()
     }
 
     fun seekTo(positionMs: Long) {
@@ -161,25 +244,25 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stop() {
+        saveProgressNow()
         controller?.run {
             stop()
             clearMediaItems()
         }
+        store.clearCurrent()
+        savedPositionMs = null
+        lastSavedPositionMs = 0L
         _uiState.update {
-            PlayerUiState()
+            it.copy(
+                isLoading = false,
+                video = null,
+                error = null,
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = 0L,
+                durationMs = 0L
+            )
         }
-    }
-
-    private suspend fun startPlayback(info: VideoInfo) {
-        val c = try {
-            awaitController()
-        } catch (e: Exception) {
-            _uiState.update { it.copy(error = "Не удалось запустить плеер") }
-            return
-        }
-        c.setMediaItem(buildMediaItem(info))
-        c.prepare()
-        c.play()
     }
 
     private fun buildMediaItem(info: VideoInfo): MediaItem {
@@ -204,17 +287,57 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         while (isActive) {
             controller?.let { c ->
                 val duration = c.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
+                val position = c.currentPosition.coerceAtLeast(0L)
                 _uiState.update {
                     it.copy(
                         isPlaying = c.isPlaying,
                         isBuffering = c.playbackState == Player.STATE_BUFFERING,
-                        positionMs = c.currentPosition.coerceAtLeast(0L),
+                        positionMs = position,
                         durationMs = duration
                     )
+                }
+                // Периодическое сохранение прогресса — не чаще раза в 5 секунд хода
+                if (c.mediaItemCount > 0 && abs(position - lastSavedPositionMs) >= 5_000) {
+                    saveProgressNow()
                 }
             }
             delay(500)
         }
+    }
+
+    private fun saveProgressNow() {
+        val video = _uiState.value.video ?: return
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) return
+        val position = c.currentPosition.coerceAtLeast(0L)
+        if (video.isLive) return
+        lastSavedPositionMs = position
+        store.saveCurrent(video, position)
+        updateHistoryPosition(video.id, position)
+    }
+
+    private fun addToHistory(info: VideoInfo, positionMs: Long) {
+        val item = HistoryItem(
+            id = info.id,
+            title = info.title,
+            author = info.author,
+            thumbnailUrl = info.thumbnailUrl,
+            durationSeconds = info.durationSeconds,
+            lastPositionMs = positionMs
+        )
+        val updated = (listOf(item) + _uiState.value.history.filter { it.id != info.id }).take(10)
+        _uiState.update { it.copy(history = updated) }
+        store.saveHistory(updated)
+    }
+
+    private fun updateHistoryPosition(videoId: String, positionMs: Long) {
+        val history = _uiState.value.history
+        val index = history.indexOfFirst { it.id == videoId }
+        if (index < 0) return
+        val updated = history.toMutableList()
+        updated[index] = updated[index].copy(lastPositionMs = positionMs)
+        _uiState.update { it.copy(history = updated) }
+        store.saveHistory(updated)
     }
 
     private fun errorMessage(e: Exception): String = when (e) {
@@ -237,6 +360,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        saveProgressNow()
         controller?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null

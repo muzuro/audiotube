@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,9 +69,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.audiotube.app.data.HistoryItem
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -80,6 +85,8 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var linkInput by rememberSaveable { mutableStateOf("") }
     val scrollState = rememberScrollState()
+
+    fun playFromHistory(item: HistoryItem) = viewModel.playFromHistory(item)
 
     Column(
         modifier = Modifier
@@ -162,6 +169,60 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
+        }
+
+        if (state.history.isNotEmpty()) {
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = "История",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.align(Alignment.Start)
+            )
+            Spacer(Modifier.height(8.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(state.history, key = { it.id }) { item ->
+                    HistoryCard(item = item, onClick = { playFromHistory(item) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryCard(item: HistoryItem, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .width(148.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
+        AsyncImage(
+            model = item.thumbnailUrl,
+            contentDescription = item.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(10.dp))
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        val position = item.lastPositionMs
+        if (position > 0 && (item.durationSeconds == null || position < item.durationSeconds * 1000 - 3000)) {
+            Text(
+                text = "на ${formatTime(position)}" +
+                    (item.durationSeconds?.let { " из ${formatTime(it * 1000)}" } ?: ""),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
