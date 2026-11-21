@@ -111,7 +111,7 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
             )
         }
         Text(
-            text = "звук с YouTube без видео",
+            text = "звук с YouTube без видео • ${com.audiotube.app.BuildConfig.VERSION_NAME}",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -144,6 +144,27 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
                 Text("Получаем аудиопоток…", style = MaterialTheme.typography.bodyMedium)
             }
 
+            // Карточка важнее ошибки: иначе после сбоя восстановления пропадает
+            // кнопка Play, через которую работает повторная попытка
+            state.video != null -> {
+                PlayerCard(
+                    state = state,
+                    onPlayPause = viewModel::playPause,
+                    onSeek = viewModel::seekTo,
+                    onSkip = viewModel::skipBy,
+                    onStop = viewModel::stop
+                )
+                state.error?.let { error ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = error,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+
             state.error != null -> {
                 Text(
                     text = state.error ?: "",
@@ -152,14 +173,6 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-
-            state.video != null -> PlayerCard(
-                state = state,
-                onPlayPause = viewModel::playPause,
-                onSeek = viewModel::seekTo,
-                onSkip = viewModel::skipBy,
-                onStop = viewModel::stop
-            )
 
             else -> {
                 Text(
@@ -244,6 +257,7 @@ private fun PlayerCard(
         ) {
             ThumbnailWithTapZones(
                 thumbnailUrl = video.thumbnailUrl,
+                videoId = video.id,
                 seekEnabled = !video.isLive,
                 onSkip = onSkip
             )
@@ -345,13 +359,15 @@ private fun PlayerCard(
 @Composable
 private fun ThumbnailWithTapZones(
     thumbnailUrl: String?,
+    videoId: String,
     seekEnabled: Boolean,
     onSkip: (Long) -> Unit
 ) {
-    var pendingTaps by remember { mutableIntStateOf(0) }
-    var tapSide by remember { mutableIntStateOf(0) } // -1 назад, +1 вперёд
-    var indicatorVisible by remember { mutableStateOf(false) }
-    var debounceJob by remember { mutableStateOf<Job?>(null) }
+    // Ключ по видео: незакрытая серия тапов не должна выстрелить на новом треке
+    var pendingTaps by remember(videoId) { mutableIntStateOf(0) }
+    var tapSide by remember(videoId) { mutableIntStateOf(0) } // -1 назад, +1 вперёд
+    var indicatorVisible by remember(videoId) { mutableStateOf(false) }
+    var debounceJob by remember(videoId) { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
 
     fun handleTap(side: Int) {
@@ -360,11 +376,9 @@ private fun ThumbnailWithTapZones(
         tapSide = side
         pendingTaps++
         indicatorVisible = pendingTaps >= 2
-        android.util.Log.d("TapZones", "tap side=$side pending=$pendingTaps")
         debounceJob?.cancel()
         debounceJob = scope.launch {
             delay(600)
-            android.util.Log.d("TapZones", "fire pending=$pendingTaps skip=${tapSide * (pendingTaps - 1) * 10_000L}")
             if (pendingTaps >= 2) {
                 onSkip(tapSide * (pendingTaps - 1) * 10_000L)
                 delay(400)
@@ -451,7 +465,7 @@ private fun TimeJumpRow(
     videoId: String,
     onSeek: (Long) -> Unit
 ) {
-    var dialogVisible by remember { mutableStateOf(false) }
+    var dialogVisible by rememberSaveable { mutableStateOf(false) }
 
     OutlinedButton(onClick = { dialogVisible = true }) {
         Icon(
@@ -515,9 +529,16 @@ private fun TimeJumpDialog(
                 Text(":", style = MaterialTheme.typography.titleLarge)
                 OutlinedTextField(
                     value = secondsText,
-                    onValueChange = {
-                        secondsText = it.filter { ch -> ch.isDigit() }.take(2)
-                        if (secondsText.length == 2) jump()
+                    onValueChange = { new ->
+                        val filtered = new.filter { ch -> ch.isDigit() }.take(2)
+                        // Авто-jump только при ДОписывании второй цифры:
+                        // при редактировании (удалил цифру → дописал) не срабатывает
+                        if (filtered.length == 2 && secondsText.length == 1) {
+                            secondsText = filtered
+                            jump()
+                        } else {
+                            secondsText = filtered
+                        }
                     },
                     modifier = Modifier.width(84.dp),
                     label = { Text("сек") },

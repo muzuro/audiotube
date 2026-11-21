@@ -76,21 +76,26 @@ class PlaybackStore(context: Context) {
 
     fun loadHistory(): List<HistoryItem> {
         val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).map { i ->
-                val obj = arr.getJSONObject(i)
-                val duration = obj.optLong(KEY_DURATION, -1L)
-                HistoryItem(
-                    id = obj.getString(KEY_ID),
-                    title = obj.getString(KEY_TITLE),
-                    author = obj.optString(KEY_AUTHOR),
-                    thumbnailUrl = obj.optString(KEY_THUMB).ifEmpty { null },
-                    durationSeconds = if (duration <= 0) null else duration,
-                    lastPositionMs = obj.optLong(KEY_POSITION, 0L)
-                )
+        return runCatching { JSONArray(raw) }
+            .getOrNull()
+            ?.let { arr ->
+                // Один битый элемент не должен обнулять всю историю
+                (0 until arr.length()).mapNotNull { i ->
+                    runCatching {
+                        val obj = arr.getJSONObject(i)
+                        val duration = obj.optLong(KEY_DURATION, -1L)
+                        HistoryItem(
+                            id = obj.getString(KEY_ID),
+                            title = obj.getString(KEY_TITLE),
+                            author = obj.optString(KEY_AUTHOR),
+                            thumbnailUrl = obj.optString(KEY_THUMB).ifEmpty { null },
+                            durationSeconds = if (duration <= 0) null else duration,
+                            lastPositionMs = obj.optLong(KEY_POSITION, 0L)
+                        )
+                    }.getOrNull()
+                }
             }
-        }.getOrNull() ?: emptyList()
+            ?: emptyList()
     }
 
     private companion object {

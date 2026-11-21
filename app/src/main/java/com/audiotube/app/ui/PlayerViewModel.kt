@@ -77,6 +77,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(isBuffering = true) }
                 try {
                     val fresh = repository.getVideo(currentVideo.id)
+                    // За время ресолва пользователь мог переключить трек или нажать Стоп
+                    if (_uiState.value.video?.id != currentVideo.id) return@launch
                     val c = awaitController()
                     c.setMediaItem(buildMediaItem(fresh), position.coerceAtLeast(0L))
                     c.prepare()
@@ -164,6 +166,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         keepCard: Boolean = false
     ) {
         resolveJob?.cancel()
+        recoverJob?.cancel()
         resolveJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -182,8 +185,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
                 // Атомарная установка с позицией: пара setMediaItem+seekTo имеет окно,
-                // за которое позиция 0 успевает сохраниться и затереть восстановленную
-                val startPositionMs = resumePositionMs?.takeIf { it > 0 && !info.isLive }
+                // за которое позиция 0 успевает сохраниться и затереть восстановленную.
+                // Верхняя граница: позиция у конца трека оставит плеер в STATE_ENDED (Play — no-op)
+                val maxResumeMs = (info.durationSeconds?.times(1000L) ?: Long.MAX_VALUE) - 3_000
+                val startPositionMs = resumePositionMs
+                    ?.takeIf { it > 0 && !info.isLive && it < maxResumeMs }
                 if (startPositionMs != null) {
                     c.setMediaItem(buildMediaItem(info), startPositionMs)
                     _uiState.update { it.copy(positionMs = startPositionMs) }
@@ -200,6 +206,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // Удалённое видео не должно воскресать на каждом холодном старте
+                if (keepCard && e is org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException) {
+                    store.clearCurrent()
+                    _uiState.update { it.copy(video = null) }
+                }
                 _uiState.update { it.copy(isLoading = false, error = errorMessage(e)) }
             }
         }
@@ -244,6 +255,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stop() {
+        resolveJob?.cancel()
+        recoverJob?.cancel()
         saveProgressNow()
         controller?.run {
             stop()
@@ -296,24 +309,27 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         durationMs = duration
                     )
                 }
-                // Периодическое сохранение прогресса — не чаще раза в 5 секунд хода
+                // Периодическое сохранение прогресса — не чаще раза в 5 секунд хода;
+                // тяжёлую историю на диск пишем только на паузе/стопе
                 if (c.mediaItemCount > 0 && abs(position - lastSavedPositionMs) >= 5_000) {
-                    saveProgressNow()
+                    saveProgressNow(writeHistory = false)
                 }
             }
             delay(500)
         }
     }
 
-    private fun saveProgressNow() {
+    /** Записать прогресс. [writeHistory] — писать ли позицию и в историю (на паузе/стопе, не каждый тик). */
+    private fun saveProgressNow(writeHistory: Boolean = true) {
         val video = _uiState.value.video ?: return
         val c = controller ?: return
         if (c.mediaItemCount == 0) return
+        if (c.currentMediaItem?.mediaId != video.id) return
         val position = c.currentPosition.coerceAtLeast(0L)
         if (video.isLive) return
         lastSavedPositionMs = position
         store.saveCurrent(video, position)
-        updateHistoryPosition(video.id, position)
+        if (writeHistory) updateHistoryPosition(video.id, position)
     }
 
     private fun addToHistory(info: VideoInfo, positionMs: Long) {

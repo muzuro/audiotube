@@ -27,7 +27,7 @@ class PlaybackService : MediaSessionService() {
 
         // Запас на 5 минут вперёд (и назад для перемотки): при обрыве связи
         // звук продолжает играть из буфера, пока сеть восстанавливается.
-        // Аудио ~160 kbps → 5 минут ≈ 6 МБ памяти.
+        // Аудио ~160 kbps → вперёд+назад ≈ 12 МБ памяти.
         val fiveMinutesMs = 5 * 60 * 1000
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
