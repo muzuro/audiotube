@@ -1,10 +1,12 @@
 package com.audiotube.app.data
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamExtractor
 import org.schabi.newpipe.extractor.stream.StreamType
@@ -48,17 +50,34 @@ class YouTubeRepository {
         val direct = streams.asSequence()
             .filter { !it.content.isNullOrBlank() && it.isUrl }
             .filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP || it.deliveryMethod == DeliveryMethod.HLS }
-            .sortedWith(
-                compareByDescending<AudioStream> { formatScore(it) }
-                    .thenByDescending { if (it.averageBitrate > 0) it.averageBitrate else 0 }
-            )
-            .firstOrNull()
-        if (direct != null) return direct
+            .toList()
 
         // Fallback: любой поток с прямым URL
-        return streams.asSequence()
-            .filter { !it.content.isNullOrBlank() && it.isUrl }
-            .firstOrNull()
+        val candidates = direct.ifEmpty {
+            streams.filter { !it.content.isNullOrBlank() && it.isUrl }
+        }
+        if (candidates.isEmpty()) return null
+
+        // У видео бывает несколько дорожек (автодубляж, тифлокомментарий).
+        // Берём оригинальную; без явного типа — что есть.
+        val withoutDescriptive = candidates
+            .filter { it.audioTrackType != AudioTrackType.DESCRIPTIVE }
+            .ifEmpty { candidates }
+        val preferred = withoutDescriptive
+            .filter { it.audioTrackType == AudioTrackType.ORIGINAL }
+            .ifEmpty { withoutDescriptive }
+
+        val selected = preferred.sortedWith(
+            compareByDescending<AudioStream> { formatScore(it) }
+                .thenByDescending { if (it.averageBitrate > 0) it.averageBitrate else 0 }
+        ).firstOrNull()
+        Log.d(
+            TAG,
+            "Audio stream: type=${selected?.audioTrackType} locale=${selected?.audioLocale} " +
+                "bitrate=${selected?.averageBitrate} of ${streams.size} streams " +
+                "(tracks: ${streams.mapNotNull { it.audioTrackType }.distinct()})"
+        )
+        return selected
     }
 
     private fun formatScore(stream: AudioStream): Int = when (stream.format) {
@@ -68,5 +87,9 @@ class YouTubeRepository {
         MediaFormat.WEBMA -> 2
         MediaFormat.OPUS -> 2
         else -> 1
+    }
+
+    companion object {
+        private const val TAG = "YouTubeRepository"
     }
 }
