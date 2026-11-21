@@ -1,10 +1,17 @@
 package com.audiotube.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -13,14 +20,21 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Forward
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -29,23 +43,35 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -53,11 +79,12 @@ import java.util.Locale
 fun PlayerScreen(viewModel: PlayerViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var linkInput by rememberSaveable { mutableStateOf("") }
+    val scrollState = rememberScrollState()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -123,6 +150,7 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
                 state = state,
                 onPlayPause = viewModel::playPause,
                 onSeek = viewModel::seekTo,
+                onSkip = viewModel::skipBy,
                 onStop = viewModel::stop
             )
 
@@ -143,6 +171,7 @@ private fun PlayerCard(
     state: PlayerViewModel.PlayerUiState,
     onPlayPause: () -> Unit,
     onSeek: (Long) -> Unit,
+    onSkip: (Long) -> Unit,
     onStop: () -> Unit
 ) {
     val video = state.video ?: return
@@ -152,18 +181,13 @@ private fun PlayerCard(
             modifier = Modifier.padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            video.thumbnailUrl?.let { url ->
-                AsyncImage(
-                    model = url,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(12.dp))
-                )
-                Spacer(Modifier.height(12.dp))
-            }
+            ThumbnailWithTapZones(
+                thumbnailUrl = video.thumbnailUrl,
+                seekEnabled = !video.isLive,
+                onSkip = onSkip
+            )
+
+            Spacer(Modifier.height(12.dp))
 
             Text(
                 text = video.title,
@@ -177,6 +201,17 @@ private fun PlayerCard(
             )
 
             Spacer(Modifier.height(8.dp))
+
+            // Контрол точного перехода: ввод в диалоге — он гарантированно
+            // поднимается над клавиатурой, в отличие от inline-полей
+            if (!video.isLive && state.durationMs > 0L) {
+                TimeJumpRow(
+                    positionMs = state.positionMs,
+                    videoId = video.id,
+                    onSeek = onSeek
+                )
+                Spacer(Modifier.height(4.dp))
+            }
 
             if (video.isLive || state.durationMs <= 0L) {
                 if (state.isBuffering) {
@@ -214,6 +249,8 @@ private fun PlayerCard(
                 }
             }
 
+            Spacer(Modifier.height(4.dp))
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -236,6 +273,205 @@ private fun PlayerCard(
             }
         }
     }
+}
+
+/**
+ * Превью видео с зонами перемотки как в YouTube: тапы по левой половине —
+ * назад, по правой — вперёд. Двойной тап = 10 секунд, каждый следующий
+ * тап в серии добавляет ещё 10 (тройной = 20с, четвёрной = 30с…);
+ * одиночный тап ничего не делает. Серия живёт 600 мс.
+ */
+@Composable
+private fun ThumbnailWithTapZones(
+    thumbnailUrl: String?,
+    seekEnabled: Boolean,
+    onSkip: (Long) -> Unit
+) {
+    var pendingTaps by remember { mutableIntStateOf(0) }
+    var tapSide by remember { mutableIntStateOf(0) } // -1 назад, +1 вперёд
+    var indicatorVisible by remember { mutableStateOf(false) }
+    var debounceJob by remember { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun handleTap(side: Int) {
+        if (!seekEnabled) return
+        if (pendingTaps > 0 && side != tapSide) pendingTaps = 0
+        tapSide = side
+        pendingTaps++
+        indicatorVisible = pendingTaps >= 2
+        android.util.Log.d("TapZones", "tap side=$side pending=$pendingTaps")
+        debounceJob?.cancel()
+        debounceJob = scope.launch {
+            delay(600)
+            android.util.Log.d("TapZones", "fire pending=$pendingTaps skip=${tapSide * (pendingTaps - 1) * 10_000L}")
+            if (pendingTaps >= 2) {
+                onSkip(tapSide * (pendingTaps - 1) * 10_000L)
+                delay(400)
+            }
+            pendingTaps = 0
+            indicatorVisible = false
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(12.dp))
+    ) {
+        AsyncImage(
+            model = thumbnailUrl,
+            contentDescription = "Обложка видео",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        if (seekEnabled) {
+            Row(modifier = Modifier.matchParentSize()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { handleTap(-1) })
+                        }
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { handleTap(1) })
+                        }
+                )
+            }
+            AnimatedVisibility(
+                visible = indicatorVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.matchParentSize()
+            ) {
+                val backward = tapSide < 0
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Визуальный индикатор: Box с фоном вместо Surface — не перехватывает
+                    // касания, чтобы серия тапов по одному месту не прерывалась
+                    Box(
+                        modifier = Modifier
+                            .align(if (backward) Alignment.CenterStart else Alignment.CenterEnd)
+                            .padding(horizontal = 20.dp)
+                            .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = if (backward) Icons.Filled.Replay else Icons.Filled.Forward,
+                                contentDescription = null,
+                                tint = Color.White
+                            )
+                            Text(
+                                text = "${(pendingTaps - 1) * 10} сек",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Переход на произвольную позицию: кнопка открывает диалог с полями
+ * «минута : секунда». Диалог сам поднимается над клавиатурой.
+ */
+@Composable
+private fun TimeJumpRow(
+    positionMs: Long,
+    videoId: String,
+    onSeek: (Long) -> Unit
+) {
+    var dialogVisible by remember { mutableStateOf(false) }
+
+    OutlinedButton(onClick = { dialogVisible = true }) {
+        Icon(
+            imageVector = Icons.Filled.Schedule,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.size(6.dp))
+        Text("Перейти к минуте…")
+    }
+
+    if (dialogVisible) {
+        TimeJumpDialog(
+            positionMs = positionMs,
+            videoId = videoId,
+            onSeek = onSeek,
+            onDismiss = { dialogVisible = false }
+        )
+    }
+}
+
+@Composable
+private fun TimeJumpDialog(
+    positionMs: Long,
+    videoId: String,
+    onSeek: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var minutesText by remember(videoId) { mutableStateOf("") }
+    var secondsText by remember(videoId) { mutableStateOf("") }
+
+    // Предзаполнение текущей позицией при открытии на новом треке
+    LaunchedEffect(videoId) {
+        minutesText = (positionMs / 60_000).toString()
+        secondsText = ((positionMs % 60_000) / 1000).toString().padStart(2, '0')
+    }
+
+    fun jump() {
+        val minutes = minutesText.toIntOrNull() ?: 0
+        val seconds = (secondsText.toIntOrNull() ?: 0).coerceAtMost(59)
+        onSeek((minutes * 60 + seconds) * 1000L)
+        onDismiss()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Перейти к позиции") },
+        text = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = minutesText,
+                    onValueChange = { minutesText = it.filter { ch -> ch.isDigit() }.take(3) },
+                    modifier = Modifier.width(84.dp),
+                    label = { Text("мин") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+                Text(":", style = MaterialTheme.typography.titleLarge)
+                OutlinedTextField(
+                    value = secondsText,
+                    onValueChange = {
+                        secondsText = it.filter { ch -> ch.isDigit() }.take(2)
+                        if (secondsText.length == 2) jump()
+                    },
+                    modifier = Modifier.width(84.dp),
+                    label = { Text("сек") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = ::jump) { Text("Перейти") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        }
+    )
 }
 
 private fun formatTime(ms: Long): String {

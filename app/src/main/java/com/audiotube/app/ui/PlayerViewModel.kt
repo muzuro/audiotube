@@ -141,7 +141,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun seekTo(positionMs: Long) {
-        controller?.seekTo(positionMs)
+        controller?.let { c ->
+            val duration = c.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+            c.seekTo(
+                if (duration != null) positionMs.coerceIn(0L, duration)
+                else positionMs.coerceAtLeast(0L)
+            )
+        }
+    }
+
+    fun skipBy(deltaMs: Long) {
+        controller?.let { c ->
+            val duration = c.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+            val target = c.currentPosition + deltaMs
+            c.seekTo(
+                if (duration != null) target.coerceIn(0L, duration) else target.coerceAtLeast(0L)
+            )
+        }
     }
 
     fun stop() {
