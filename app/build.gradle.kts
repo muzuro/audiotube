@@ -1,7 +1,17 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// Подпись release: сначала переменные окружения (CI/GitHub Actions),
+// затем local.properties (локальная сборка; в git не попадает).
+// Keystore: ~/.keystores/audiotube.jks, пароль: ~/.keystores/audiotube.pass
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
 }
 
 android {
@@ -16,9 +26,30 @@ android {
         versionName = "0.2.0"
     }
 
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("AUDIOTUBE_KEYSTORE_FILE")
+            val ksPass = System.getenv("AUDIOTUBE_KEYSTORE_PASSWORD")
+            if (ksPath != null && ksPass != null) {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = System.getenv("AUDIOTUBE_KEY_ALIAS") ?: "audiotube"
+                keyPassword = System.getenv("AUDIOTUBE_KEY_PASSWORD") ?: ksPass
+            } else {
+                keystoreProps.getProperty("audiotube.keystore")?.let { path ->
+                    storeFile = file(path)
+                    storePassword = keystoreProps.getProperty("audiotube.storePass")
+                    keyAlias = keystoreProps.getProperty("audiotube.alias")
+                    keyPassword = keystoreProps.getProperty("audiotube.keyPass")
+                }
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
