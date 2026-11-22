@@ -39,37 +39,41 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleRelease
 
-      - name: Rename APK
+      - name: Rename APKs
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          cp app/build/outputs/apk/release/app-release.apk "audiotube-${VERSION}-universal.apk"
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "audiotube-${VERSION}-arm64-v8a.apk"
+          cp app/build/outputs/apk/release/app-universal-release.apk "audiotube-${VERSION}-universal.apk"
 
       # Ручной запуск (workflow_dispatch): APK кладём в artifacts, релиз не создаём
-      - name: Upload APK as artifact
+      - name: Upload APKs as artifact
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: audiotube-universal
-          path: audiotube-*-universal.apk
+          name: audiotube-apks
+          path: audiotube-*-*.apk
 
       # Запуск по тегу: создаём Release с APK и sha256
       - name: Prepare release body
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          SHA=$(sha256sum audiotube-*-universal.apk | awk '{print $1}')
+          SHA_ARM=$(sha256sum audiotube-*-arm64-v8a.apk | awk '{print $1}')
+          SHA_UNI=$(sha256sum audiotube-*-universal.apk | awk '{print $1}')
           cat > body.md <<EOF
           Аудио-плеер YouTube: «Поделиться» из YouTube → играет только звук.
 
           ## Требования
           - Android 8.0+ (API 26)
-          - Архитектура: universal — любые телефоны (arm64, arm32, x86)
+          - \`audiotube-…-arm64-v8a.apk\` — для современных телефонов (большинство устройств с 2017)
+          - \`audiotube-…-universal.apk\` — любые устройства (arm64, arm32, x86)
 
           ## Установка
-          Скачай APK, открой на телефоне, разреши установку из неизвестных источников.
+          Скачи APK, открой на телефоне, разреши установку из неизвестных источников.
           Для доступа к YouTube нужен системный VPN/proxy (например, v2rayNG per-app).
 
           \`\`\`
-          sha256: ${SHA}
+          sha256 arm64-v8a: ${SHA_ARM}
+          sha256 universal:  ${SHA_UNI}
           \`\`\`
           EOF
 
@@ -78,4 +82,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           body_path: body.md
-          files: audiotube-*-universal.apk
+          files: |
+            audiotube-*-arm64-v8a.apk
+            audiotube-*-universal.apk

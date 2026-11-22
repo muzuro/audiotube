@@ -46,6 +46,16 @@ android {
         }
     }
 
+    // Основной артефакт — под современные телефоны, universal — запас для остальных
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = true
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
