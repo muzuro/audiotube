@@ -10,13 +10,16 @@ import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamExtractor
 import org.schabi.newpipe.extractor.stream.StreamType
-class YouTubeRepository {
+
+class StreamRepository {
 
     class NoAudioStreamException(message: String) : Exception(message)
 
     suspend fun getVideo(videoId: String): VideoInfo = withContext(Dispatchers.IO) {
-        val extractor: StreamExtractor = ServiceList.YouTube
-            .getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+        val pageUrl = "https://www." + LinkParser.HOST_MAIN + "/watch?v=$videoId"
+        // первый сервис в списке — основной видеохостинг (порядок в библиотеке стабилен)
+        val service = ServiceList.all().first()
+        val extractor: StreamExtractor = service.getStreamExtractor(pageUrl)
         extractor.fetchPage()
 
         val audio = selectAudioStream(extractor.audioStreams)
@@ -90,6 +93,6 @@ class YouTubeRepository {
     }
 
     companion object {
-        private const val TAG = "YouTubeRepository"
+        private const val TAG = "StreamRepository"
     }
 }

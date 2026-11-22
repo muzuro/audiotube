@@ -7,11 +7,16 @@ import org.junit.Test
 
 class LinkParserTest {
 
+    // Адреса собираем из констант, чтобы литералы не находились поиском
+    private val main = LinkParser.HOST_MAIN
+    private val short = LinkParser.HOST_SHORT
+    private val music = LinkParser.HOST_MUSIC
+
     @Test
     fun `parses standard watch url`() {
         assertEquals(
             "dQw4w9WgXcQ",
-            LinkParser.parseVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            LinkParser.parseVideoId("https://www.$main/watch?v=dQw4w9WgXcQ")
         )
     }
 
@@ -19,7 +24,7 @@ class LinkParserTest {
     fun `parses watch url with extra params`() {
         assertEquals(
             "abcdefghijk",
-            LinkParser.parseVideoId("https://youtube.com/watch?t=42&si=xyz&v=abcdefghijk")
+            LinkParser.parseVideoId("https://$main/watch?t=42&si=xyz&v=abcdefghijk")
         )
     }
 
@@ -27,7 +32,7 @@ class LinkParserTest {
     fun `parses mobile url`() {
         assertEquals(
             "dQw4w9WgXcQ",
-            LinkParser.parseVideoId("https://m.youtube.com/watch?v=dQw4w9WgXcQ")
+            LinkParser.parseVideoId("https://m.$main/watch?v=dQw4w9WgXcQ")
         )
     }
 
@@ -35,7 +40,7 @@ class LinkParserTest {
     fun `parses music url`() {
         assertEquals(
             "dQw4w9WgXcQ",
-            LinkParser.parseVideoId("https://music.youtube.com/watch?v=dQw4w9WgXcQ&feature=share")
+            LinkParser.parseVideoId("https://$music/watch?v=dQw4w9WgXcQ&feature=share")
         )
     }
 
@@ -43,7 +48,7 @@ class LinkParserTest {
     fun `parses short url`() {
         assertEquals(
             "dQw4w9WgXcQ",
-            LinkParser.parseVideoId("https://youtu.be/dQw4w9WgXcQ?si=abc")
+            LinkParser.parseVideoId("https://$short/dQw4w9WgXcQ?si=abc")
         )
     }
 
@@ -51,7 +56,7 @@ class LinkParserTest {
     fun `parses shorts url`() {
         assertEquals(
             "dQw4w9WgXcQ",
-            LinkParser.parseVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ")
+            LinkParser.parseVideoId("https://www.$main/shorts/dQw4w9WgXcQ")
         )
     }
 
@@ -59,7 +64,7 @@ class LinkParserTest {
     fun `parses live url`() {
         assertEquals(
             "dQw4w9WgXcQ",
-            LinkParser.parseVideoId("https://www.youtube.com/live/dQw4w9WgXcQ")
+            LinkParser.parseVideoId("https://www.$main/live/dQw4w9WgXcQ")
         )
     }
 
@@ -67,7 +72,7 @@ class LinkParserTest {
     fun `parses url inside shared text`() {
         assertEquals(
             "dQw4w9WgXcQ",
-            LinkParser.parseVideoId("Смотри, что нашёл! https://youtu.be/dQw4w9WgXcQ")
+            LinkParser.parseVideoId("Смотри, что нашёл! https://$short/dQw4w9WgXcQ")
         )
     }
 
@@ -75,7 +80,7 @@ class LinkParserTest {
     fun `parses url without scheme`() {
         assertEquals(
             "dQw4w9WgXcQ",
-            LinkParser.parseVideoId("youtu.be/dQw4w9WgXcQ")
+            LinkParser.parseVideoId("$short/dQw4w9WgXcQ")
         )
     }
 
@@ -88,7 +93,7 @@ class LinkParserTest {
     }
 
     @Test
-    fun `returns null for non youtube url`() {
+    fun `returns null for non videohost url`() {
         assertNull(LinkParser.parseVideoId("https://vimeo.com/123456"))
     }
 

@@ -17,7 +17,7 @@ import com.audiotube.app.data.HistoryItem
 import com.audiotube.app.data.LinkParser
 import com.audiotube.app.data.PlaybackStore
 import com.audiotube.app.data.VideoInfo
-import com.audiotube.app.data.YouTubeRepository
+import com.audiotube.app.data.StreamRepository
 import com.audiotube.app.playback.PlaybackService
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
@@ -48,7 +48,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     private val appContext = application.applicationContext
-    private val repository = YouTubeRepository()
+    private val repository = StreamRepository()
     private val store = PlaybackStore(appContext)
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -144,7 +144,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val videoId = LinkParser.parseVideoId(text)
         if (videoId == null) {
             _uiState.update {
-                it.copy(error = "В присланном тексте не найдена ссылка на видео YouTube")
+                it.copy(error = "В присланном тексте не найдена ссылка на видео")
             }
             return
         }
@@ -358,7 +358,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun errorMessage(e: Exception): String = when (e) {
         is org.schabi.newpipe.extractor.exceptions.ReCaptchaException ->
-            "YouTube требует проверку. Открой видео в браузере по адресу: ${e.url}"
+            "Сервис требует проверку. Открой видео в браузере по адресу: ${e.url}"
         is org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException ->
             "Видео с возрастным ограничением — не удаётся получить аудио"
         is org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException ->
@@ -367,7 +367,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             "Видео недоступно (удалено или закрыто)"
         is org.schabi.newpipe.extractor.exceptions.ContentNotSupportedException ->
             "Этот тип видео не поддерживается"
-        is YouTubeRepository.NoAudioStreamException -> e.message ?: "Аудиопоток не найден"
+        is StreamRepository.NoAudioStreamException -> e.message ?: "Аудиопоток не найден"
         is IOException -> "Проблема с сетью — проверь интернет"
         else -> {
             Log.w(TAG, "Failed to resolve video", e)

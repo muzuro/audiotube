@@ -111,7 +111,7 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
             )
         }
         Text(
-            text = "звук с YouTube без видео • ${com.audiotube.app.BuildConfig.VERSION_NAME}",
+            text = "только звук из видео • ${com.audiotube.app.BuildConfig.VERSION_NAME}",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -176,7 +176,7 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
 
             else -> {
                 Text(
-                    text = "Поделись видео из приложения YouTube\nили вставь ссылку выше",
+                    text = "Поделись видео из приложения-источника\nили вставь ссылку выше",
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium
@@ -351,7 +351,7 @@ private fun PlayerCard(
 }
 
 /**
- * Превью видео с зонами перемотки как в YouTube: тапы по левой половине —
+ * Превью видео с зонами перемотки как в видеоприложении: тапы по левой половине —
  * назад, по правой — вперёд. Двойной тап = 10 секунд, каждый следующий
  * тап в серии добавляет ещё 10 (тройной = 20с, четвёрной = 30с…);
  * одиночный тап ничего не делает. Серия живёт 600 мс.
