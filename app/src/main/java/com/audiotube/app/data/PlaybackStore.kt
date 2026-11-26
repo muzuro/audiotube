@@ -58,6 +58,13 @@ class PlaybackStore(context: Context) {
         prefs.edit().remove(KEY_CURRENT).apply()
     }
 
+    /** Сохранённая скорость воспроизведения. */
+    fun loadSpeed(): Float = prefs.getFloat(KEY_SPEED, 1f)
+
+    fun saveSpeed(speed: Float) {
+        prefs.edit().putFloat(KEY_SPEED, speed).apply()
+    }
+
     fun saveHistory(items: List<HistoryItem>) {
         val arr = JSONArray()
         items.forEach { item ->
@@ -101,6 +108,7 @@ class PlaybackStore(context: Context) {
     private companion object {
         const val KEY_CURRENT = "current"
         const val KEY_HISTORY = "history"
+        const val KEY_SPEED = "speed"
         const val KEY_ID = "id"
         const val KEY_TITLE = "title"
         const val KEY_AUTHOR = "author"

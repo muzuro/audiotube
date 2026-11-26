@@ -44,6 +44,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val isBuffering: Boolean = false,
         val positionMs: Long = 0L,
         val durationMs: Long = 0L,
+        val playbackSpeed: Float = 1f,
         val history: List<HistoryItem> = emptyList()
     )
 
@@ -117,6 +118,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 controller = c
                 controllerFuture = null
                 controllerDeferred.complete(c)
+                // Восстановление сохранённой скорости воспроизведения
+                val savedSpeed = store.loadSpeed()
+                c.setPlaybackSpeed(savedSpeed)
+                _uiState.update { it.copy(playbackSpeed = savedSpeed) }
                 startPolling()
             } catch (e: CancellationException) {
                 controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -252,6 +257,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 if (duration != null) target.coerceIn(0L, duration) else target.coerceAtLeast(0L)
             )
         }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        controller?.setPlaybackSpeed(speed)
+        store.saveSpeed(speed)
+        _uiState.update { it.copy(playbackSpeed = speed) }
     }
 
     fun stop() {

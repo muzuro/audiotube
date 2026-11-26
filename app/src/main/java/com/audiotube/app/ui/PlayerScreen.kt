@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -38,10 +39,10 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -83,7 +84,6 @@ import java.util.Locale
 @Composable
 fun PlayerScreen(viewModel: PlayerViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var linkInput by rememberSaveable { mutableStateOf("") }
     val scrollState = rememberScrollState()
 
     fun playFromHistory(item: HistoryItem) = viewModel.playFromHistory(item)
@@ -118,25 +118,6 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
 
         Spacer(Modifier.height(20.dp))
 
-        OutlinedTextField(
-            value = linkInput,
-            onValueChange = { linkInput = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Ссылка на видео") },
-            placeholder = { Text("https://youtu.be/…") },
-            singleLine = true
-        )
-        Spacer(Modifier.height(8.dp))
-        Button(
-            onClick = { viewModel.onSharedText(linkInput) },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = linkInput.isNotBlank() && !state.isLoading
-        ) {
-            Text("Слушать")
-        }
-
-        Spacer(Modifier.height(20.dp))
-
         when {
             state.isLoading -> {
                 CircularProgressIndicator()
@@ -152,6 +133,7 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
                     onPlayPause = viewModel::playPause,
                     onSeek = viewModel::seekTo,
                     onSkip = viewModel::skipBy,
+                    onSpeed = viewModel::setPlaybackSpeed,
                     onStop = viewModel::stop
                 )
                 state.error?.let { error ->
@@ -176,7 +158,7 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
 
             else -> {
                 Text(
-                    text = "Поделись видео из приложения-источника\nили вставь ссылку выше",
+                    text = "Поделись видео из приложения-источника\n(кнопка «Поделиться» → AudioTube) — звук заиграет сам",
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium
@@ -246,6 +228,7 @@ private fun PlayerCard(
     onPlayPause: () -> Unit,
     onSeek: (Long) -> Unit,
     onSkip: (Long) -> Unit,
+    onSpeed: (Float) -> Unit,
     onStop: () -> Unit
 ) {
     val video = state.video ?: return
@@ -324,6 +307,11 @@ private fun PlayerCard(
                 }
             }
 
+            if (!video.isLive) {
+                Spacer(Modifier.height(8.dp))
+                SpeedRow(current = state.playbackSpeed, onSelect = onSpeed)
+            }
+
             Spacer(Modifier.height(4.dp))
 
             Row(
@@ -349,6 +337,30 @@ private fun PlayerCard(
         }
     }
 }
+
+/** Выбор скорости воспроизведения. Прокручивается, если не влезает на узком экране. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SpeedRow(current: Float, onSelect: (Float) -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.horizontalScroll(rememberScrollState())
+    ) {
+        PlaybackSpeeds.forEach { speed ->
+            FilterChip(
+                selected = current == speed,
+                onClick = { onSelect(speed) },
+                label = { Text(speedLabel(speed)) }
+            )
+        }
+    }
+}
+
+private val PlaybackSpeeds = listOf(1f, 1.25f, 1.5f, 1.75f, 2f)
+
+private fun speedLabel(speed: Float): String =
+    if (speed % 1f == 0f) "${speed.toInt()}×" else "$speed×"
 
 /**
  * Превью видео с зонами перемотки как в видеоприложении: тапы по левой половине —
