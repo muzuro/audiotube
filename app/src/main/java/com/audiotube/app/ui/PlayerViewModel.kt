@@ -83,6 +83,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     val c = awaitController()
                     c.setMediaItem(buildMediaItem(fresh), position.coerceAtLeast(0L))
                     c.prepare()
+                    c.setPlaybackSpeed(_uiState.value.playbackSpeed)
                     c.play()
                     _uiState.update { it.copy(isBuffering = false, error = null, video = fresh) }
                 } catch (e: CancellationException) {
@@ -118,10 +119,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 controller = c
                 controllerFuture = null
                 controllerDeferred.complete(c)
-                // Восстановление сохранённой скорости воспроизведения
-                val savedSpeed = store.loadSpeed()
-                c.setPlaybackSpeed(savedSpeed)
-                _uiState.update { it.copy(playbackSpeed = savedSpeed) }
                 startPolling()
             } catch (e: CancellationException) {
                 controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -134,15 +131,22 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         restoreLastSession()
     }
 
-    /** Восстановление после убийства процесса: карточка + позиция, без автозапуска. */
+    /** Восстановление после убийства процесса: карточка + позиция + скорость, без автозапуска. */
     private fun restoreLastSession() {
         _uiState.update { it.copy(history = store.loadHistory()) }
         val saved = store.loadCurrent() ?: return
-        val (video, position) = saved
-        savedPositionMs = position
-        _uiState.update { it.copy(video = video, positionMs = position) }
+        savedPositionMs = saved.positionMs
+        _uiState.update {
+            it.copy(video = saved.video, positionMs = saved.positionMs, playbackSpeed = saved.playbackSpeed)
+        }
         // Ссылка на аудио могла протухнуть — переполучаем поток
-        playVideo(video.id, autoPlay = false, resumePositionMs = position, keepCard = true)
+        playVideo(
+            saved.video.id,
+            autoPlay = false,
+            resumePositionMs = saved.positionMs,
+            keepCard = true,
+            playbackSpeed = saved.playbackSpeed
+        )
     }
 
     fun onSharedText(text: String) {
@@ -153,14 +157,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
-        playVideo(videoId, autoPlay = true, resumePositionMs = null)
+        playVideo(videoId, autoPlay = true, resumePositionMs = null, playbackSpeed = 1f)
     }
 
     fun playFromHistory(item: HistoryItem) {
         playVideo(
             item.id,
             autoPlay = true,
-            resumePositionMs = item.lastPositionMs.takeIf { it > 0 && (item.durationSeconds == null || it < item.durationSeconds * 1000 - 3000) }
+            resumePositionMs = item.lastPositionMs.takeIf { it > 0 && (item.durationSeconds == null || it < item.durationSeconds * 1000 - 3000) },
+            playbackSpeed = item.playbackSpeed
         )
     }
 
@@ -168,7 +173,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         videoId: String,
         autoPlay: Boolean,
         resumePositionMs: Long?,
-        keepCard: Boolean = false
+        keepCard: Boolean = false,
+        playbackSpeed: Float = 1f
     ) {
         resolveJob?.cancel()
         recoverJob?.cancel()
@@ -177,7 +183,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isLoading = !keepCard,
                     error = null,
-                    video = if (keepCard) it.video else null
+                    video = if (keepCard) it.video else null,
+                    playbackSpeed = playbackSpeed
                 )
             }
             try {
@@ -203,11 +210,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     c.setMediaItem(buildMediaItem(info))
                 }
                 c.prepare()
+                // Скорость берём из состояния на момент готовности: если пользователь
+                // переключил чип во время ресолва — уважаем его выбор
+                val speed = _uiState.value.playbackSpeed
+                c.setPlaybackSpeed(speed)
                 if (autoPlay) c.play()
                 savedPositionMs = null
                 lastSavedPositionMs = resumePositionMs ?: 0L
-                addToHistory(info, resumePositionMs ?: 0L)
-                store.saveCurrent(info, resumePositionMs ?: 0L)
+                addToHistory(info, resumePositionMs ?: 0L, speed)
+                store.saveCurrent(info, resumePositionMs ?: 0L, speed)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -231,7 +242,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     video.id,
                     autoPlay = true,
                     resumePositionMs = savedPositionMs,
-                    keepCard = true
+                    keepCard = true,
+                    playbackSpeed = _uiState.value.playbackSpeed
                 )
             }
             return
@@ -261,8 +273,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setPlaybackSpeed(speed: Float) {
         controller?.setPlaybackSpeed(speed)
-        store.saveSpeed(speed)
         _uiState.update { it.copy(playbackSpeed = speed) }
+        // Скорость привязана к видео: сохраняем в текущую запись и в историю
+        val video = _uiState.value.video ?: return
+        updateHistorySpeed(video.id, speed)
+        // Позицию в «current» пишем только когда плеер реально держит это видео:
+        // иначе (тап по чипу во время ре-ресолва после холодного старта) затрём
+        // сохранённую позицию нулём
+        val c = controller
+        if (!video.isLive && c != null && c.currentMediaItem?.mediaId == video.id) {
+            store.saveCurrent(video, c.currentPosition.coerceAtLeast(0L), speed)
+        }
     }
 
     fun stop() {
@@ -284,7 +305,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 isPlaying = false,
                 isBuffering = false,
                 positionMs = 0L,
-                durationMs = 0L
+                durationMs = 0L,
+                playbackSpeed = 1f
             )
         }
     }
@@ -339,18 +361,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val position = c.currentPosition.coerceAtLeast(0L)
         if (video.isLive) return
         lastSavedPositionMs = position
-        store.saveCurrent(video, position)
+        store.saveCurrent(video, position, _uiState.value.playbackSpeed)
         if (writeHistory) updateHistoryPosition(video.id, position)
     }
 
-    private fun addToHistory(info: VideoInfo, positionMs: Long) {
+    private fun addToHistory(info: VideoInfo, positionMs: Long, playbackSpeed: Float) {
         val item = HistoryItem(
             id = info.id,
             title = info.title,
             author = info.author,
             thumbnailUrl = info.thumbnailUrl,
             durationSeconds = info.durationSeconds,
-            lastPositionMs = positionMs
+            lastPositionMs = positionMs,
+            playbackSpeed = playbackSpeed
         )
         val updated = (listOf(item) + _uiState.value.history.filter { it.id != info.id }).take(10)
         _uiState.update { it.copy(history = updated) }
@@ -363,6 +386,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (index < 0) return
         val updated = history.toMutableList()
         updated[index] = updated[index].copy(lastPositionMs = positionMs)
+        _uiState.update { it.copy(history = updated) }
+        store.saveHistory(updated)
+    }
+
+    private fun updateHistorySpeed(videoId: String, speed: Float) {
+        val history = _uiState.value.history
+        val index = history.indexOfFirst { it.id == videoId }
+        if (index < 0) return
+        val updated = history.toMutableList()
+        updated[index] = updated[index].copy(playbackSpeed = speed)
         _uiState.update { it.copy(history = updated) }
         store.saveHistory(updated)
     }
